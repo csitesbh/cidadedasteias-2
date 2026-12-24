@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<title>Cidade das Teias</title>
+<meta name="claude:search" content="Jogo 3D de aventura no navegador, para celular e computador. Uma heroína de capuz branco e colete rosa corre, pula, se balança em teias e escala arranha-céus numa cidade colorida ao entardecer. O objetivo é juntar todas as estrelas espalhadas por ruas, paredes e telhados. Mundo aberto, estilo filme de animação.">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@700;800&display=swap" rel="stylesheet">
+<style>
+:root{--rosa:#e6207a;--tinta:#22163a;--branco:#fff;--ouro:#ffc928;--sa:env(safe-area-inset-top);color-scheme:light}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:#ffc9ad;color:var(--branco);font:800 17px/1.4 Nunito,system-ui,sans-serif;user-select:none;-webkit-user-select:none;touch-action:none;overscroll-behavior:none}
+#tela{position:fixed;inset:0;width:100%;height:100%;display:block;outline:0;touch-action:none}
+h1,h2,.lil{font-family:"Lilita One","Arial Black",sans-serif;font-weight:400}
+button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;touch-action:none}
+button:focus-visible{outline:4px solid var(--ouro);outline-offset:3px}
+.cam{position:fixed;inset:0;display:none;padding:max(20px,env(safe-area-inset-top)) max(24px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(24px,env(safe-area-inset-left))}
+.grande{font:400 clamp(24px,3.4vw,34px)/1 "Lilita One","Arial Black",sans-serif;background:var(--rosa);padding:.62em 1.5em .58em;border-radius:999px;box-shadow:0 7px 0 #9c0f51;transition:transform .12s,box-shadow .12s}
+.grande:hover{transform:translateY(-2px);box-shadow:0 9px 0 #9c0f51}.grande:active{transform:translateY(5px);box-shadow:0 2px 0 #9c0f51}
+@media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+</head>
+<body class="carregando">
+<canvas id="tela" tabindex="0" aria-label="Jogo Cidade das Teias"></canvas>
+
+<style>
+#abre{z-index:3;flex-direction:column;justify-content:center;align-items:flex-start;gap:clamp(16px,3vh,30px);pointer-events:none}
+.carregando #abre,.titulo #abre{display:flex}
+.carregando #abre{background:#ff9fb8}
+.titulo #abre{background:linear-gradient(90deg,#22163a80,#22163a00 56%)}
+#abre h1{font-size:clamp(54px,9.4vw,124px);line-height:.88;max-width:6.2em;text-shadow:0 5px 0 var(--tinta),0 0 44px #22163a66}
+#abre>*{pointer-events:auto}
+#carga{width:min(340px,70vw);height:18px;border-radius:99px;background:#fff6;overflow:hidden}
+#barra{width:4%;height:100%;border-radius:99px;background:var(--rosa);transition:width .25s}
+.titulo #carga,.carregando #jogar,.carregando #teclas{display:none}
+#teclas{display:flex;flex-wrap:wrap;gap:10px 22px;list-style:none;padding:0;text-shadow:0 2px 6px #22163acc}
+#teclas li{display:flex;align-items:center;gap:8px}
+kbd{font:800 15px/1 Nunito,sans-serif;background:#fff;color:var(--tinta);border-radius:8px;padding:8px 10px;box-shadow:0 3px 0 #b9a9cf;text-shadow:none}
+.toque #teclas{display:none}
+#erro{background:var(--tinta);padding:14px 18px;border-radius:14px;max-width:30em}
+@media (max-aspect-ratio:1/1){.titulo #abre{background:linear-gradient(#22163a66,#22163a00 34%,#22163a00 72%,#22163a66)}#abre{justify-content:space-between;align-items:center;text-align:center;padding-top:max(44px,env(safe-area-inset-top));padding-bottom:max(56px,env(safe-area-inset-bottom))}#abre h1{font-size:clamp(56px,17vw,110px)}}
+</style>
+<section id="abre" class="cam">
+  <h1>Cidade das Teias</h1>
+  <div id="carga" role="progressbar" aria-label="Carregando o jogo"><div id="barra"></div></div>
+  <button id="jogar" class="grande">Jogar</button>
+  <ul id="teclas"><li><kbd>← ↑ ↓ →</kbd> andar e escalar</li><li><kbd>Espaço</kbd> pular e balançar</li><li><kbd>E</kbd> lançar teia</li></ul>
+  <p id="erro" hidden></p>
+</section>
+
+<style>
+#hud{pointer-events:none;z-index:2}
+.jogo #hud,.fim #hud{display:block}
+#placar{position:absolute;left:max(18px,env(safe-area-inset-left));top:max(16px,env(safe-area-inset-top));display:flex;align-items:center;gap:10px;background:#22163ad9;border-radius:99px;padding:7px 20px 7px 10px;font:400 27px/1 "Lilita One","Arial Black",sans-serif}
+#placar svg{width:36px;height:36px}
+#placar small{font-size:18px;opacity:.75}
+@keyframes pulsa{40%{transform:scale(1.22)}}.pulsa{animation:pulsa .35s}
+#guia{position:absolute;left:50%;top:max(16px,env(safe-area-inset-top));transform:translateX(-50%);display:flex;align-items:center;gap:10px;background:#22163ad9;border-radius:99px;padding:8px 18px 8px 12px;white-space:nowrap}
+#seta{width:30px;height:30px;transition:transform .08s linear}
+.fim #guia{display:none}
+#topo{position:absolute;right:max(18px,env(safe-area-inset-right));top:max(16px,env(safe-area-inset-top));display:flex;gap:10px;pointer-events:auto}
+#topo button{width:50px;height:50px;border-radius:50%;background:#22163ad9;display:grid;place-items:center}
+#topo svg{width:24px;height:24px}#bsom[aria-pressed=true]{opacity:.5}
+#dica{position:absolute;left:50%;bottom:max(34px,calc(env(safe-area-inset-bottom) + 20px));transform:translate(-50%,14px);opacity:0;transition:.25s;background:#fff;color:var(--tinta);border-radius:18px;padding:12px 22px;font-size:19px;text-align:center;max-width:min(560px,86vw);text-wrap:balance}
+#dica.on{opacity:1;transform:translate(-50%,0)}
+#joy,.bt{display:none}
+.toque .jogo #joy.on{display:block}
+#joy{position:absolute;width:128px;height:128px;margin:-64px;border-radius:50%;background:#ffffff38;border:3px solid #ffffffa8}
+#joyb{position:absolute;left:50%;top:50%;width:58px;height:58px;margin:-29px;border-radius:50%;background:#fff}
+.toque .jogo .bt{display:grid}
+.bt{position:absolute;place-items:center;border-radius:50%;pointer-events:auto;transition:transform .08s}
+.bt.on{transform:scale(.9)}
+#bpulo{right:max(26px,env(safe-area-inset-right));bottom:max(30px,calc(env(safe-area-inset-bottom) + 14px));width:112px;height:112px;background:var(--rosa);box-shadow:0 6px 0 #9c0f51;font:400 21px/1 "Lilita One","Arial Black",sans-serif}
+#bteia{right:calc(max(26px,env(safe-area-inset-right)) + 118px);bottom:max(24px,calc(env(safe-area-inset-bottom) + 8px));width:78px;height:78px;background:#fff;color:var(--tinta);box-shadow:0 5px 0 #b9a9cf}
+#bteia svg{width:46px;height:46px}
+.toque #dica{bottom:auto;top:max(84px,calc(env(safe-area-inset-top) + 72px));font-size:17px}
+@media (max-width:560px){#guia{top:max(78px,calc(env(safe-area-inset-top) + 66px))}.toque #dica{top:max(140px,calc(env(safe-area-inset-top) + 126px))}}
+</style>
+<section id="hud" class="cam">
+  <div id="placar" aria-label="Estrelas"><svg viewBox="0 0 24 24"><path fill="#ffc928" stroke="#fff" stroke-width="1.2" stroke-linejoin="round" d="m12 2 3 6.6 7.1.8-5.300 4.8 1.500 7L12 17.600 5.700 21.200l1.500-7L1.900 9.400 9 8.600z"/></svg><span><span id="n">0</span><small>/<span id="nt">24</span></small></span></div>
+  <div id="guia"><svg id="seta" viewBox="0 0 24 24" aria-hidden="true"><path fill="#ffc928" d="M12 2 21 21l-9-4.500L3 21z"/></svg><span id="dist"></span></div>
+  <div id="topo"><button id="bsom" aria-label="Som" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.200" stroke-linecap="round" stroke-linejoin="round"><path fill="#fff" d="M4 9v6h4l5 4V5L8 9z"/><path d="M16.500 9a4.200 4.200 0 0 1 0 6M19 6.500a8 8 0 0 1 0 11"/></svg></button><button id="bpausa" aria-label="Pausar"><svg viewBox="0 0 24 24" fill="#fff"><rect x="5" y="4" width="5" height="16" rx="1.500"/><rect x="14" y="4" width="5" height="16" rx="1.500"/></svg></button></div>
+  <div id="joy"><div id="joyb"></div></div>
+  <button id="bteia" class="bt" aria-label="Lançar teia"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-width="2.600" stroke-linecap="round"><path d="M24 4v40M6.700 14l34.600 20M6.700 34l34.600-20M24 13l-9.500 5.500v11L24 35l9.500-5.500v-11z"/></svg></button>
+  <button id="bpulo" class="bt">PULAR</button>
+  <div id="dica" role="status"></div>
+</section>
+
+<style>
+.painel{z-index:4;place-content:center;justify-items:center;gap:22px;text-align:center;background:#22163a99}
+.pausa #pausa,.fim #fim{display:grid}
+.fim #fim{background:linear-gradient(#22163a00,#22163acc 80%);place-content:end center;padding-bottom:max(48px,calc(env(safe-area-inset-bottom) + 30px))}
+.painel h2{font-size:clamp(42px,7vw,82px);line-height:.95;text-shadow:0 4px 0 var(--tinta)}
+#reiniciar{padding:12px 20px;border-radius:99px;background:#fff;color:var(--tinta)}
+</style>
+<section id="pausa" class="cam painel"><h2>Pausa</h2><button id="continuar" class="grande">Continuar</button><button id="reiniciar">Começar de novo</button></section>
+<section id="fim" class="cam painel"><h2>Você pegou todas as estrelas!</h2><button id="denovo" class="grande">Jogar de novo</button></section>
+
+<script type="module" src="jogo.js"></script>
+</body>
+</html>
