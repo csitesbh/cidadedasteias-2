@@ -2,7 +2,9 @@
 import * as T from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { criarCidade, ceu, NEBLINA, LIMITE, RUA, PASSO, N, rua, R } from './cidade.js';
+import { criarCidade, criarMateriais, ceu, FOCO, NEBLINA, LIMITE, RUA, PASSO, N, rua, R } from './cidade.js';
+import { criarTexturas } from './texturas.js';
+import { lerCarro } from './carro.js';
 
 const $ = id => document.getElementById(id);
 const TESTE = location.hash === '#teste';
@@ -15,11 +17,12 @@ const suave = (k, dt) => 1 - Math.exp(-k * dt);
 const baseQ = (frente, cima, q = new T.Quaternion()) => { const y = cima.clone().normalize(), x = y.clone().cross(frente).normalize(), z = x.clone().cross(y); return q.setFromRotationMatrix(new T.Matrix4().makeBasis(x, y, z)); };
 
 // ------------------------------------------------------------ carregar
-const ARQUIVOS = { heroi: ['heroi.json', 5034347], heroiT: ['heroi.jpg', 815821], p1: ['predio1.json', 645331], p1l: ['predio1_leve.json', 199387], p1T: ['predio1.jpg', 528502], p2: ['predio2.json', 828599], p2l: ['predio2_leve.json', 234419], p2T: ['predio2.jpg', 786294], kit: ['kit.json', 212979], kitT: ['kit.jpg', 199316], relevo: ['relevo.json', 98427] };
+const ARQUIVOS = { heroi: ['heroi.json', 5034347], heroiT: ['heroi.jpg', 815821], p1: ['predio1.json', 645331], p1l: ['predio1_leve.json', 199387], p1T: ['predio1.jpg', 528502], p2: ['predio2.json', 828599], p2l: ['predio2_leve.json', 234419], p2T: ['predio2.jpg', 786294], kit: ['kit.json', 212979], kitT: ['kit.jpg', 199316], relevo: ['relevo.json', 98427], carro: ['carro.json', 274545] };
 const total = Object.values(ARQUIVOS).reduce((s, a) => s + a[1], 0); let baixado = 0;
+const anda = p => { $('barra').style.width = p + '%'; $('carga').setAttribute('aria-valuenow', Math.round(p)); };
 async function baixar([nome]) {
   const r = await fetch(nome); if (!r.ok) throw new Error('Não consegui baixar ' + nome);
-  const soma = n => { baixado += n; $('barra').style.width = Math.min(96, baixado / total * 96) + '%'; };
+  const soma = n => { baixado += n; anda(4 + Math.min(1, baixado / total) * 66); };
   if (!r.body) { const b = await r.arrayBuffer(); soma(b.byteLength); return new Uint8Array(b); }
   const lei = r.body.getReader(), partes = []; let n = 0;
   for (;;) { const { done, value } = await lei.read(); if (done) break; partes.push(value); n += value.length; soma(value.length); }
@@ -50,10 +53,11 @@ async function iniciar() {
   const [gh, g1, g1l, g2, g2l, gk, tH, t1, t2, tk] = await Promise.all([lerGLB(A.heroi), lerGLB(A.p1), lerGLB(A.p1l), lerGLB(A.p2), lerGLB(A.p2l), lerGLB(A.kit), texturaDe(A.heroiT), texturaDe(A.p1T), texturaDe(A.p2T), texturaDe(A.kitT)]);
   const so = g => Object.values(geosDe(g))[0], mt = t => new T.MeshStandardMaterial({ map: t, roughness: .75 });
   const kit = geosDe(gk); kit.mat = mt(tk);
-  cid = criarCidade(cena, { p1: { alto: so(g1), baixo: so(g1l), mat: mt(t1) }, p2: { alto: so(g2), baixo: so(g2l), mat: mt(t2) } }, kit, JSON.parse(new TextDecoder().decode(A.relevo)), TOQUE);
-  montarHeroi(gh, tH); montarEfeitos(); montarEstrelas(); ajustarTela(); addEventListener('resize', ajustarTela);
-  recomecar(); if (!TESTE) carregarSalvo(); passo(1 / 60); renderer.compile(cena, cam); desenhar();
-  $('barra').style.width = '100%'; document.body.className = 'titulo';
+  let feito = 70; const tique = () => { anda(feito = Math.min(94, feito + 1.9)); return new Promise(r => setTimeout(r)); }; await tique(); const tx = criarTexturas(renderer, TOQUE); await tique(); const mats = await criarMateriais(tx, TOQUE, tique);
+  cid = criarCidade(cena, { p1: { alto: so(g1), baixo: so(g1l), mat: mt(t1) }, p2: { alto: so(g2), baixo: so(g2l), mat: mt(t2) } }, kit, JSON.parse(new TextDecoder().decode(A.relevo)), mats, tx, TOQUE, lerCarro(JSON.parse(new TextDecoder().decode(A.carro)), TOQUE));
+  montarHeroi(gh, tH); montarSombra(); montarEfeitos(); R.por(TOQUE ? 1990528305 : -296202187); montarEstrelas(); ajustarTela(); addEventListener('resize', ajustarTela);
+  await tique(); recomecar(); if (!TESTE) carregarSalvo(); passo(1 / 60); await renderer.compileAsync(cena, cam); await tique(); desenhar();
+  anda(100); await new Promise(r => setTimeout(r, TESTE ? 0 : 380)); document.body.className = 'titulo';
 }
 
 function ajustarTela() {
@@ -103,11 +107,48 @@ function tocar(n, { f = .16, v = 1, uma = false, t0 = 0, de_novo = false } = {})
   if (ant && ant !== a) a.crossFadeFrom(ant, f, false); atual = a; return a;
 }
 
+// ------------------------------------------------------------ sombra dela no chão
+// O corpo é desenhado de verdade, visto do sol, numa imagem pequena; essa silhueta é deitada no chão, com a borda mais macia longe dos pés.
+// Aparece no sol e também na sombra dos prédios, e some quando ela sai do chão.
+const sombra = { f: 0 };
+function montarSombra() {
+  const S = TOQUE ? 256 : 512, NX = TOQUE ? 7 : 10, NY = TOQUE ? 9 : 14; sombra.rt = new T.WebGLRenderTarget(S, S, { depthBuffer: false, generateMipmaps: true, minFilter: T.LinearMipmapLinearFilter });
+  sombra.cam = new T.OrthographicCamera(-1.25, 1.25, 1.3, -1.3, .1, 24); sombra.cam.layers.set(3); corpo.traverse(o => { if (o.isMesh) o.layers.enable(3); });
+  sombra.preto = new T.MeshBasicMaterial({ color: 0, fog: false, toneMapped: false });
+  const g = new T.PlaneGeometry(1, 1, NX, NY), n = g.attributes.position.count; g.setAttribute('ve', new T.BufferAttribute(new Float32Array(n), 1)); g.attributes.position.setUsage(T.DynamicDrawUsage);
+  const mat = new T.ShaderMaterial({ transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -6, polygonOffsetUnits: -6, toneMapped: false, uniforms: { sil: { value: sombra.rt.texture }, f: { value: 0 }, pes: { value: [new T.Vector4(), new T.Vector4(), new T.Vector4()] } },
+    vertexShader: 'attribute float ve;varying vec2 u;varying float vv;varying vec3 w;void main(){u=uv;vv=ve;w=position;gl_Position=projectionMatrix*viewMatrix*vec4(position,1.);}',
+    fragmentShader: `uniform sampler2D sil;uniform float f;uniform vec4 pes[3];varying vec2 u;varying float vv;varying vec3 w;
+    void main(){float r=mix(.004,.040,smoothstep(.22,1.,u.y)),l=mix(.4,3.2,smoothstep(.22,1.,u.y)),a=0.;
+    for(int i=0;i<12;i++){float t=float(i)*2.39996,d=sqrt((float(i)+.5)/12.);a+=textureLod(sil,u+vec2(cos(t),sin(t))*d*r,l).a;}a/=12.;
+    a*=mix(.70,.46,smoothstep(.25,1.,u.y));                                    // mais forte perto dos pés
+    for(int i=0;i<3;i++){vec2 q=w.xz-pes[i].xz;float c=max(0.,1.-dot(q,q)/(pes[i].w*pes[i].w));a=1.-(1.-a)*(1.-c*c*pes[i].y);}
+    vec2 b=smoothstep(vec2(0.),vec2(.05),u)*smoothstep(vec2(0.),vec2(.05),1.-u);gl_FragColor=vec4(.030,.018,.055,a*f*vv*b.x*b.y);}` });
+  sombra.m = new T.Mesh(g, mat); sombra.m.frustumCulled = false; sombra.m.matrixAutoUpdate = false; sombra.m.renderOrder = 4; cena.add(sombra.m);
+}
+const vS = V(), vD = V(), vC = V();
+function passoSombra(dt) {
+  const s = sombra, e = h.est, chao = piso(h.p.x, h.p.y + (e === 'chao' ? 0 : .1), h.p.z), alt = vis.p.y - CENTRO - chao, quer = e === 'parede' ? 0 : 1 - T.MathUtils.smoothstep(alt, .06, .62);
+  s.f = lerp(s.f, quer, suave(quer < s.f ? 30 : 16, dt)); if (s.f < .015 && quer === 0) s.f = 0; const m = s.m, mt = m.material.uniforms; m.visible = s.f > 0; mt.f.value = s.f;
+  const parede = e === 'parede' || e === 'topo'; if (parede !== s.parede) { s.parede = parede; corpo.traverse(o => { if (o.isMesh) o.castShadow = parede; }); }     // na parede, usa a sombra do sol
+  if (!m.visible) return;
+  const c = s.cam; c.position.copy(vis.p).addScaledVector(DIRSOL, 12); c.up.set(0, 1, 0); c.lookAt(vis.p); c.updateMatrixWorld(); vD.setFromMatrixColumn(c.matrixWorld, 0); vC.setFromMatrixColumn(c.matrixWorld, 1);
+  const p = m.geometry.attributes.position, ve = m.geometry.attributes.ve, u = m.geometry.attributes.uv; for (let i = 0; i < p.count; i++) {
+    vS.copy(vis.p).addScaledVector(vD, (u.getX(i) - .5) * 2.5).addScaledVector(vC, (u.getY(i) - .5) * 2.6); let y = chao, x = 0, z = 0, v = 1; for (let k = 0; k < 2; k++) { const t = (vS.y - y) / DIRSOL.y; x = vS.x - DIRSOL.x * t; z = vS.z - DIRSOL.z * t; if (!k) { const g = piso(x, chao - .3, z); if (g < chao - .5) v = 0; else y = g; } }
+    p.setXYZ(i, x, y + .026, z); ve.setX(i, v); } p.needsUpdate = ve.needsUpdate = true;
+  ['Left', 'Right'].forEach((l, i) => { const a = ossos[l + 'Foot'].getWorldPosition(vS), b = ossos[l + 'ToeBase']?.getWorldPosition(vC) || a, y = Math.min(a.y - .13, b.y - .03) - chao; mt.pes.value[i].set((a.x + b.x) / 2, .62 * (1 - T.MathUtils.smoothstep(y, .03, .30)), (a.z + b.z) / 2, .30); });
+  mt.pes.value[2].set(vis.p.x, .46, vis.p.z, .74);                            // mancha macia embaixo do corpo todo
+}
+function desenharSilhueta() {
+  if (!sombra.m.visible) return; const r = renderer, fundo = cena.background, sm = r.shadowMap.autoUpdate; cena.background = null; cena.overrideMaterial = sombra.preto; r.shadowMap.autoUpdate = false; r.setRenderTarget(sombra.rt); r.setClearColor(0, 0); r.clear(); r.render(cena, sombra.cam);
+  r.setRenderTarget(null); cena.overrideMaterial = null; cena.background = fundo; r.shadowMap.autoUpdate = sm;
+}
+
 // ------------------------------------------------------------ entrada
 const tecla = {}, ent = { x: 0, y: 0, m: 0, pulo: false, puloAgora: false, teiaAgora: false }, joy = { id: null, x: 0, y: 0 };
 const MAPA = { ArrowUp: 'c', KeyW: 'c', ArrowDown: 'b', KeyS: 'b', ArrowLeft: 'e', KeyA: 'e', ArrowRight: 'd', KeyD: 'd', Space: 'pulo', KeyE: 'teia', Enter: 'teia', ControlLeft: 'teia', ShiftLeft: 'devagar' };
 addEventListener('keydown', e => {
-  const k = MAPA[e.code]; if (e.code === 'KeyP' || e.code === 'Escape') { if (!e.repeat) pausar(); return; }
+  const k = MAPA[e.code]; if (e.code === 'KeyP' || e.code === 'Escape') { if (!e.repeat) pausar(); return; } if (e.code === 'KeyM' && !e.repeat) { $('bmus').click(); return; }
   if (!k) return; if (modo !== 'titulo' && modo !== 'fim') e.preventDefault(); if (e.repeat) return; tecla[k] = true; if (modo !== 'jogo') return;
   if (k === 'pulo') ent.puloAgora = true; if (k === 'teia') ent.teiaAgora = true;
 });
@@ -342,7 +383,7 @@ function passo(dt) {
   for (let i = esperas.length; i--;) if ((esperas[i].t -= dt) <= 0) esperas.splice(i, 1)[0].f();
   if (h.est === 'balanco' && atual) { const b = h.b, u = (b.a - b.a0) / (b.a1 - b.a0); atual.time = clamp(u * 1.12, 0, 1.17); }
   heroi.position.copy(vis.p); heroi.quaternion.copy(vis.q); mixer.update(dt); heroi.updateMatrixWorld(true);
-  cid.atualizar(dt, h.p, h.est === 'chao'); passoEstrelas(dt); passoEfeitos(dt); passoCamera(dt); som.vento(h.est === 'balanco' || h.est === 'ar' ? h.v.length() / 26 : 0);
+  cid.atualizar(dt, h.p, h.est === 'chao', cam); passoEstrelas(dt); passoEfeitos(dt); passoSombra(dt); passoCamera(dt); FOCO.value = cam.position.distanceTo(vis.p); som.vento(h.est === 'balanco' || h.est === 'ar' ? h.v.length() / 26 : 0);
   if (modo === 'jogo') { passoDicas(dt); if (TOQUE && nomeBotao !== NOME[h.est]) $('bpulo').textContent = nomeBotao = NOME[h.est]; } ent.puloAgora = ent.teiaAgora = false;
   // a sombra acompanha a heroína, presa a uma grade para não tremer
   const px = 2 * RS / sol.shadow.mapSize.x * 4, c = modo === 'titulo' ? h.p : h.p.clone().addScaledVector(rumo(C.y), RS * .42); sol.target.position.set(Math.round(c.x / px) * px, 0, Math.round(c.z / px) * px); sol.position.copy(sol.target.position).addScaledVector(DIRSOL, 165); sol.target.updateMatrixWorld();
@@ -461,34 +502,43 @@ function passoDicas(dt) {
 }
 
 // ------------------------------------------------------------ sons feitos na hora
+const guarda = { le(k) { try { return localStorage.getItem(k); } catch { return null; } }, poe(k, v) { try { localStorage.setItem(k, v); } catch { } } };
+const LACO = [2.033, 33.5835];                                     // a música volta neste ponto, no tempo certo, sem corte
+const tema = new Promise(r => setTimeout(r, 60)).then(() => fetch('tema.mp3')).then(r => r.ok ? r.arrayBuffer() : null).catch(() => null);
 const som = (() => {
-  let c, m, ru, vg, vf, mudo = false; const liga = () => { if (c) { c.resume?.(); return; } try { c = new (window.AudioContext || window.webkitAudioContext)(); m = c.createGain(); m.gain.value = mudo ? 0 : .5; m.connect(c.destination); const b = c.createBuffer(1, c.sampleRate, c.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; ru = b; const s = c.createBufferSource(); s.buffer = b; s.loop = true; vf = c.createBiquadFilter(); vf.type = 'bandpass'; vf.frequency.value = 400; vf.Q.value = .6; vg = c.createGain(); vg.gain.value = 0; s.connect(vf).connect(vg).connect(m); s.start(); } catch { c = null; } };
+  let c, m, ru, vg, vf, mudo = false, mg, mf, toca = null, comMusica = guarda.le('cidade-das-teias-musica') !== 'nao';
+  const VOL = .40, nivelMusica = () => comMusica && !mudo ? VOL * (modo === 'pausa' ? .45 : 1) : 0;
+  const acerta = (t = .35) => { if (!c || !mg) return; mg.gain.setTargetAtTime(nivelMusica(), c.currentTime, t); mf.frequency.setTargetAtTime(modo === 'pausa' ? 900 : 18000, c.currentTime, t); };
+  const musica = async () => { if (toca || !c) return; toca = 1; const a = await tema; if (!a) { toca = null; return; } try { const b = await c.decodeAudioData(a.slice(0)), s = c.createBufferSource(); s.buffer = b; s.loop = true; s.loopStart = LACO[0]; s.loopEnd = Math.min(LACO[1], b.duration); s.connect(mf); s.start(0, 0); toca = s; acerta(.5); } catch { toca = null; } };
+  const liga = () => { if (c) { if (c.state !== 'running') c.resume?.(); musica(); return; } try { c = new (window.AudioContext || window.webkitAudioContext)(); m = c.createGain(); m.gain.value = mudo ? 0 : .5; m.connect(c.destination); mf = c.createBiquadFilter(); mf.type = 'lowpass'; mf.frequency.value = 18000; mg = c.createGain(); mg.gain.value = 0; mf.connect(mg).connect(c.destination); const b = c.createBuffer(1, c.sampleRate, c.sampleRate), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; ru = b; const s = c.createBufferSource(); s.buffer = b; s.loop = true; vf = c.createBiquadFilter(); vf.type = 'bandpass'; vf.frequency.value = 400; vf.Q.value = .6; vg = c.createGain(); vg.gain.value = 0; s.connect(vf).connect(vg).connect(m); s.start(); musica(); } catch { c = null; } };
   const env = (g, a, v, d) => { const t = c.currentTime + a; g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(v, t + .008); g.gain.exponentialRampToValueAtTime(.0001, t + d); };
   const nota = (f, f2, d, v, tipo = 'sine', a = 0) => { if (!c) return; const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + a; o.type = tipo; o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f2, t + d); env(g, a, v, d); o.connect(g).connect(m); o.start(t); o.stop(t + d + .05); };
   const chiado = (f, f2, d, v, q = 1, a = 0) => { if (!c) return; const s = c.createBufferSource(), b = c.createBiquadFilter(), g = c.createGain(), t = c.currentTime + a; s.buffer = ru; b.type = 'bandpass'; b.Q.value = q; b.frequency.setValueAtTime(f, t); b.frequency.exponentialRampToValueAtTime(f2, t + d); env(g, a, v, d); s.connect(b).connect(g).connect(m); s.start(t, Math.random() * .5, d + .05); };
   return { liga, teia() { chiado(5200, 900, .2, .9, 1.4); nota(1500, 320, .13, .16, 'triangle'); }, cola() { chiado(1500, 500, .09, .6, 2); nota(300, 130, .1, .25); }, gruda() { chiado(900, 400, .09, .5, 2); nota(220, 150, .08, .2); }, pulo(k = 1) { nota(230, 520, .16, .16 * k, 'triangle'); chiado(700, 1500, .14, .2 * k); }, pouso(k) { nota(130, 45, .22, .55 * k); chiado(500, 120, .2, .7 * k); }, estrela(n) { const b = 660 * 2 ** ([0, 2, 4, 7, 9][n % 5] / 12); [1, 1.25, 1.5, 2].forEach((r, i) => nota(b * r, b * r * 1.003, .3, .15, 'triangle', i * .06)); }, vitoria() { [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => nota(f, f * 1.002, .42, .2, 'triangle', i * .14)); },
-    vento(k) { if (c && vg) { vg.gain.setTargetAtTime(clamp(k - .25, 0, 1) * .5, c.currentTime, .12); vf.frequency.setTargetAtTime(300 + k * 700, c.currentTime, .15); } }, troca() { mudo = !mudo; if (m) m.gain.value = mudo ? 0 : .5; return mudo; } };
+    vento(k) { if (c && vg) { vg.gain.setTargetAtTime(clamp(k - .25, 0, 1) * .5, c.currentTime, .12); vf.frequency.setTargetAtTime(300 + k * 700, c.currentTime, .15); } }, troca() { mudo = !mudo; if (m) m.gain.value = mudo ? 0 : .5; acerta(.05); return mudo; }, trocaMusica() { comMusica = !comMusica; guarda.poe('cidade-das-teias-musica', comMusica ? 'sim' : 'nao'); acerta(.12); return comMusica; }, get comMusica() { return comMusica; }, acerta, dorme(d) { if (c) d ? c.suspend?.() : c.resume?.(); }, get estado() { return { ctx: c?.state, tocando: !!toca && toca !== 1, laco: toca?.loop, volume: mg?.gain.value, t: c?.currentTime }; }, get no() { return { c, mg, m }; } };
 })();
 
 // ------------------------------------------------------------ fluxo: título, pausa, fim
 function recomecar() { h.p.set(-20.3, .18, -40.2); h.v.set(0, 0, 0); h.yaw = 0; mudar('chao'); atual = null; mixer.stopAllAction(); tocar('parada'); pegas = 0; for (const e of estrelas) { e.pega = false; e.puxa = 0; e.p.copy(e.o); } $('n').textContent = 0; $('nt').textContent = estrelas.length; const a = alvoVis(); vis.p.copy(a.p); vis.q.copy(a.q); vis.dp.set(0, 0, 0); estVis = ''; for (const f of fios) { f.vivo = false; f.m.visible = false; } }
-const irPara = m => { modo = m; document.body.className = m; };
+const irPara = m => { modo = m; document.body.className = m; som.acerta(); };
 function jogar() { som.liga(); if (TOQUE && !document.fullscreenElement) document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => { }); if (modo === 'fim') { recomecar(); salvar(); } if (modo === 'titulo') { C.y = 0; C.alvo.copy(vis.p); C.d = 3; C.livre = undefined; } irPara('jogo'); ent.puloAgora = false; $('tela').focus?.(); }
 function pausar() { if (modo === 'jogo') irPara('pausa'); else if (modo === 'pausa') irPara('jogo'); }
 function vencer() { irPara('fim'); h.v.set(0, 0, 0); h.auto = false; som.vitoria(); if (h.est === 'balanco' || h.est === 'pendurada' || h.est === 'atira') { fios[0].solta(); mudar('ar'); h.origem = 'queda'; } else if (h.est === 'parede') { h.p.addScaledVector(h.n, 1.2); mudar('ar'); h.origem = 'queda'; } h.yaw = C.y + PI * .94; for (let i = 0; i < 8; i++) espera(i * .45, () => estouro(vis.p.clone().add(V((R() - .5) * 5, 1.4, (R() - .5) * 5)), 14)); mostra(''); }
 
-function desenhar() { renderer.render(cena, cam); }
+function desenhar() { desenharSilhueta(); renderer.render(cena, cam); }
 let ult = 0, somaT = 0, nT = 0;
 function quadro(t) {
-  requestAnimationFrame(quadro); const bruto = (t - ult) / 1000; ult = t; if (modo === 'pausa' || document.hidden) return; let dt = clamp(bruto, .001, .06);
+  requestAnimationFrame(quadro); const bruto = (t - ult) / 1000; ult = t; if (modo === 'pausa' || modo === 'titulo' || document.hidden) return; let dt = clamp(bruto, .001, .06);
   const np = dt > .024 ? 2 : 1; for (let i = 0; i < np; i++) passo(dt / np); desenhar();
   if (modo === 'jogo' && bruto < .25) { somaT += bruto; if (++nT === 75) { const med = somaT / nT; somaT = nT = 0; if (med > .0255 && nivel < 4) { nivel++; if (nivel === 4) { renderer.shadowMap.enabled = false; sol.castShadow = false; cena.traverse(o => { if (o.material) [].concat(o.material).forEach(m => m.needsUpdate = true); }); } else ajustarTela(); } } }
 }
 
 $('jogar').onclick = jogar; $('denovo').onclick = jogar; $('continuar').onclick = pausar; $('bpausa').onclick = pausar; $('reiniciar').onclick = () => { recomecar(); salvar(); irPara('jogo'); };
 $('bsom').onclick = () => { const m = som.troca(); $('bsom').setAttribute('aria-pressed', m); };
-document.addEventListener('visibilitychange', () => { if (document.hidden && modo === 'jogo') pausar(); });
+const pintaMusica = () => $('bmus').setAttribute('aria-pressed', !som.comMusica); pintaMusica(); $('bmus').onclick = () => { som.trocaMusica(); pintaMusica(); };
+document.addEventListener('visibilitychange', () => { if (document.hidden && modo === 'jogo') pausar(); som.dorme(document.hidden); });
+for (const e of ['pointerup', 'keydown']) addEventListener(e, () => som.liga(), true);      // o navegador só deixa tocar depois do primeiro toque
 if (TOQUE) document.documentElement.classList.add('toque'); ligarToque();
 addEventListener('pointerdown', e => { if (e.pointerType === 'touch') document.documentElement.classList.add('toque'); }, true);
-iniciar().then(() => { modo = 'titulo'; window.__j = { h, C, ent, tecla, joy, passo, desenhar, jogar, estrelas, vis, fios, cam, get cid() { return cid; }, get modo() { return modo; }, get atual() { return atual?.getClip().name; }, renderer: renderer, T, ac, vencer }; if (!TESTE) requestAnimationFrame(t => { ult = t; quadro(t); }); window.done = 1; })
+iniciar().then(() => { modo = 'titulo'; window.__j = { h, C, ent, tecla, joy, passo, desenhar, jogar, estrelas, vis, fios, cam, get cid() { return cid; }, get modo() { return modo; }, get atual() { return atual?.getClip().name; }, renderer: renderer, T, ac, vencer, som, sombra }; if (!TESTE) requestAnimationFrame(t => { ult = t; quadro(t); }); window.done = 1; })
   .catch(e => { console.error(e); $('erro').textContent = 'O jogo não carregou: ' + e.message + '. Recarregue a página para tentar de novo.'; $('erro').hidden = false; });
